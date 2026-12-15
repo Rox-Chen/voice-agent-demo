@@ -14,17 +14,61 @@ const pvadHelp = document.querySelector("#pvad-help");
 const transcript = document.querySelector("#transcript");
 const heard = document.querySelector("#heard");
 const reply = document.querySelector("#reply");
+const runtimeVersion = document.querySelector("#runtime-version");
+const connectionState = document.querySelector("#connection-state");
+const connectLatency = document.querySelector("#latency-connect");
+const firstAudioLatency = document.querySelector("#latency-first-audio");
+const eventLog = document.querySelector("#event-log");
 const settingsForm = document.querySelector("#audio-settings");
 const settingsFields = document.querySelector("#audio-fields");
 const options = settingsForm.elements;
 let active = null;
 let capabilitiesLoaded = false;
+let hasPvad = false;
 
+function setConnectionState(value) {
+  if (connectionState) connectionState.textContent = value;
+}
+
+function formatDuration(value) {
+  return `${Math.max(0, Math.round(value))} ms`;
+}
+
+function recordEvent(call, type, details = "") {
+  if (!eventLog || !call) return;
+  const elapsed = Math.max(0, Math.round(performance.now() - call.startedAt));
+  call.events ??= [];
+  call.events.push(`+${elapsed} ms  ${type}${details ? ` · ${details}` : ""}`);
+  call.events = call.events.slice(-8);
+  eventLog.textContent = call.events.join("\n");
+}
+
+function recordFirstAudio(call, replyId, bytes) {
+  if (!Number.isFinite(call.replyStartedAt) || replyId !== call.replyId || call.firstAudioReplyId === replyId) return;
+  const latency = performance.now() - call.replyStartedAt;
+  call.firstAudioReplyId = replyId;
+  if (firstAudioLatency) firstAudioLatency.textContent = formatDuration(latency);
+  recordEvent(call, "audio_pcm", `${bytes} B · 首包 ${formatDuration(latency)}`);
+}
+
+let automaticProfile = null;
 function syncSettings() {
-  const fusion = options.profile.value === "fusion";
+  const segmented = options.mode?.value === "segments" || segmentsRequested;
+  if (segmented) {
+    automaticProfile ??= options.profile.value;
+    options.profile.value = "fusion";
+  } else if (automaticProfile !== null) {
+    options.profile.value = automaticProfile;
+    automaticProfile = null;
+  }
+  options.profile.disabled = segmented || skimRequested;
+  const fusion = options.profile.value === "fusion" && !segmented;
   options.min_pause_ms.disabled = !fusion;
   options.confirmation_ms.disabled = !fusion;
   options.confirmation_ms.min = options.min_pause_ms.value;
+  const noEnrollment = segmented || options.profile.value === "focus";
+  if (noEnrollment) options.pvad.value = "0";
+  options.pvad.disabled = !hasPvad || noEnrollment;
   const personalized = !options.pvad.disabled && options.pvad.value === "1";
   options.pvad_threshold.disabled = !personalized;
   options.pvad_hold_ms.disabled = !personalized;
@@ -36,7 +80,9 @@ const segmentsRequested = requested.get("segments") === "1";
 
 fetch("/settings").then(async response => {
   if (!response.ok) throw new Error("音频设置读取失败");
-  const {defaults, semantic, rnnoise, voice_interrupt, pvad, skim, segments} = await response.json();
+  const {defaults, semantic, rnnoise, voice_interrupt, pvad, skim, segments, version} = await response.json();
+  hasPvad = pvad;
+  if (runtimeVersion) runtimeVersion.textContent = version || "未知版本";
   if (skimRequested && (!skim || !semantic)) {
     status.textContent = "本机 SkiM 试用暂不可用。";
     return;
@@ -48,7 +94,7 @@ fetch("/settings").then(async response => {
   options.profile.querySelector('[value="fusion"]').disabled = !semantic;
   options.denoise.querySelector('[value="rnnoise"]').disabled = !rnnoise;
   options.voice_interrupt.disabled = !voice_interrupt;
-  options.pvad.disabled = !pvad;
+  if (options.mode) options.mode.disabled = !segments || segmentsRequested || skimRequested;
   if (!pvad) pvadHelp.textContent = "本机 pVAD 模型未加载。";
   for (const [key, value] of Object.entries(defaults)) {
     if (!options[key]) continue;
@@ -58,13 +104,17 @@ fetch("/settings").then(async response => {
     options[key].value = typeof value === "boolean" ? String(Number(value)) : value;
   }
   if (skimRequested || segmentsRequested) {
+    if (options.mode && segmentsRequested) options.mode.value = "segments";
     options.profile.value = "fusion";
-    options.denoise.value = "off";
+    if (skimRequested) options.denoise.value = "off";
     options.pvad.value = "0";
-    options.profile.disabled = options.denoise.disabled = options.pvad.disabled = true;
+    options.profile.disabled = skimRequested;
+    options.denoise.disabled = skimRequested;
     status.textContent = segmentsRequested
       ? "主动分句试用 · 请先播放持续背景，再开口"
       : "SkiM 无声纹试用 · 可以开始通话";
+  } else {
+    status.textContent = "未通话 · 参数已就绪";
   }
   capabilitiesLoaded = true;
   settingsFields.disabled = active !== null;
@@ -145,6 +195,7 @@ function hangup(message = "未通话") {
   setStopReplyVisible(false);
   settingsFields.disabled = !capabilitiesLoaded;
   status.textContent = message;
+  setConnectionState("已断开");
 }
 
 function cancelReply() {
@@ -170,6 +221,7 @@ function skipEnrollment(call, reason) {
 function play(call, pcm) {
   if (call.discardSpeechStream || !pcm.byteLength || pcm.byteLength % 2) return;
   if (call.speechStream) {
+    recordFirstAudio(call, call.speechStream.replyId, pcm.byteLength);
     playSpeechChunk(call, pcm);
     return;
   }
@@ -181,6 +233,7 @@ function play(call, pcm) {
     return;
   }
   if (call.replyCancel && metadata.reply_id !== call.replyId) return;
+  recordFirstAudio(call, metadata.reply_id, pcm.byteLength);
   acknowledgeFirstPCM(call, metadata.reply_id, pcmReceivedAt);
   const samples = new Int16Array(pcm);
   const sound = call.context.createBuffer(1, samples.length, metadata.rate);
@@ -305,14 +358,19 @@ async function begin() {
     return;
   }
   const settings = new URLSearchParams(new FormData(settingsForm));
+  const mode = settings.get("mode");
+  settings.delete("mode");
   settings.set("stream_audio", "1");
-  if (skimRequested || segmentsRequested) {
-    settings.set(segmentsRequested ? "segments" : "skim", "1");
+  settings.set("diagnostics", "1");
+  if (skimRequested || segmentsRequested || mode === "segments") {
+    settings.set(skimRequested ? "skim" : "segments", "1");
     settings.set("profile", "fusion");
     settings.set("pvad", "0");
-    settings.set("denoise", "off");
+    if (skimRequested) settings.set("denoise", "off");
   }
-  const call = {context: new AudioContext(), ready: false, dropped: false, captureClockFrames: 0, settings};
+  if (settings.get("profile") === "focus") settings.set("pvad", "0");
+  const call = {context: new AudioContext(), ready: false, dropped: false, captureClockFrames: 0,
+                settings, startedAt: performance.now(), events: []};
   active = call;
   start.disabled = true;
   end.disabled = false;
@@ -320,6 +378,10 @@ async function begin() {
   transcript.hidden = true;
   heard.textContent = reply.textContent = "—";
   status.textContent = "正在连接…";
+  setConnectionState("正在连接");
+  if (connectLatency) connectLatency.textContent = "—";
+  if (firstAudioLatency) firstAudioLatency.textContent = "—";
+  if (eventLog) eventLog.textContent = "等待事件…";
   try {
     await call.context.resume();
     status.textContent = "正在打开麦克风…";
@@ -341,6 +403,7 @@ async function begin() {
 
     status.textContent = "麦克风已打开 · 正在连接识别…";
     const scheme = location.protocol === "https:" ? "wss:" : "ws:";
+    call.socketStartedAt = performance.now();
     const socket = new WebSocket(`${scheme}//${location.host}/call?${call.settings}`);
     call.socket = socket;
     socket.binaryType = "arraybuffer";
@@ -351,7 +414,15 @@ async function begin() {
         return;
       }
       const event = JSON.parse(data);
+      if (event.type === "turn_result") {
+        const score = Number.isFinite(event.score) ? " · 声学 " + event.score.toFixed(2) : "";
+        recordEvent(call, event.action, "停顿 " + formatDuration(event.silence_ms) + score);
+        return;
+      }
+      if (event.type !== "input") recordEvent(call, event.type, Number.isSafeInteger(event.reply_id) ? `reply #${event.reply_id}` : "");
       if (event.type === "ready") {
+        if (connectLatency) connectLatency.textContent = formatDuration(performance.now() - call.socketStartedAt);
+        setConnectionState("已连接");
         const {sampleRate, channelCount, echoCancellation, noiseSuppression, autoGainControl} =
           stream.getAudioTracks()[0].getSettings();
         socket.send(JSON.stringify({type: "capture", sampleRate, channelCount, echoCancellation,
@@ -379,6 +450,9 @@ async function begin() {
             ? "语音打断已启用。播报时可说「等一下」或「让我说」。"
             : "浏览器未确认回声消除，语音打断暂停，可使用「停止回复」。")
           : "语音打断已关闭，可使用「停止回复」。";
+        const route = event.segments ? "主动分句" : (event.profile || call.settings.get("profile"));
+        const denoise = event.denoise === "rnnoise" ? "RNNoise" : "未开启服务端降噪";
+        callOptions.textContent += " 识别输入 · " + route + " / " + denoise;
         inputIndicator.hidden = false;
         recordingIndicator.hidden = !event.recording || event.pvad_enrollment === true;
         meter.value = 0;
@@ -433,6 +507,8 @@ async function begin() {
           ? "麦克风已连接"
           : "声音很轻或暂时安静，请靠近麦克风试一句。";
       } else if (event.type === "thinking") {
+        call.replyStartedAt = performance.now();
+        call.firstAudioReplyId = null;
         call.replyId = event.reply_id ?? null;
         setManualTurnState(call);
         setStopReplyVisible(call.replyCancel && Number.isSafeInteger(call.replyId));
@@ -477,6 +553,7 @@ async function begin() {
       }
     };
     socket.onclose = event => {
+      recordEvent(call, "socket_close", event.reason || "无原因");
       if (active === call) hangup(event.reason || "连接已结束。");
     };
     const input = call.context.createMediaStreamSource(stream);
