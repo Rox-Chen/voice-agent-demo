@@ -7,7 +7,8 @@ import re
 
 import numpy as np
 
-from .policy import (DEFAULT_PROFILE, FUSION_PROFILE, SMART_TURN_PAUSE_MS, SMART_TURN_THRESHOLD,
+from .focus import FocusGate
+from .policy import (DEFAULT_PROFILE, FOCUS_PROFILE, FUSION_PROFILE, SMART_TURN_PAUSE_MS, SMART_TURN_THRESHOLD,
                      Decision, FusionPolicy, choose)
 from .semantic import SemanticTracker
 
@@ -52,41 +53,54 @@ class RecoveredTranscript:
 class InterruptDetector:
     """During playback, require a near-field onset and a locally recognized stop phrase."""
 
-    def __init__(self, models, min_rms=DEFAULT_MIN_RMS):
+    def __init__(self, models, min_rms=DEFAULT_MIN_RMS, *, denoiser=None):
         self.models = models
         self.vad = models.vad()
         self.gate = DurationGate(min_rms)
+        self.denoiser = denoiser
         self.reset()
 
     def reset(self):
         self.vad.reset()
         self.frames = deque(maxlen=64)
+        self.asr_frames = deque(maxlen=8)
         self.stream = None
         self.voiced = 0
         self.quiet = 0
+        if self.denoiser is not None:
+            self.denoiser.reset()
 
     def feed(self, block, playback_text=""):
+        decoded_block = self.denoiser(block) if self.denoiser is not None else block
         foreground = self.gate.accepts(self.vad.score(block), float(np.sqrt(np.mean(block * block))))
+        self.frames.append(block)
+        self.asr_frames.append(decoded_block)
         if self.stream is None:
-            self.frames.append(block)
             self.voiced = self.voiced + 1 if foreground else 0
             if self.voiced < 3:
                 while len(self.frames) > 8:
                     self.frames.popleft()
                 return None
             self.stream = self.models.asr()
-            text = self.stream.feed(np.concatenate(self.frames))
+            text = self.stream.feed(np.concatenate(self.asr_frames))
         else:
-            self.frames.append(block)
             self.voiced += int(foreground)
-            text = self.stream.feed(block if foreground else QUIET) if self.voiced < 54 else ""
+            text = self.stream.feed(decoded_block if foreground else QUIET)
 
         self.quiet = 0 if foreground else self.quiet + 1
-        if self.voiced >= 10 and self.voiced < 54:
+        if self.voiced >= 10:
             if self.quiet == 6 and not self._matches(text, playback_text):
                 text = self.stream.finish() or text
             if self._matches(text, playback_text):
                 return Interruption(text, tuple(self.frames))
+        if self.voiced >= 54:
+            text = self.stream.finish() or text
+            if self._matches(text, playback_text):
+                return Interruption(text, tuple(self.frames))
+            # Bound each ASR stream without making a long foreground run
+            # permanently deaf. The rolling prefix is already denoised once.
+            self.stream = None
+            self.voiced = self.quiet = 0
         if self.quiet >= 6:
             self.reset()
         return None
@@ -123,11 +137,13 @@ class TurnEvent:
 class TurnEngine:
     def __init__(self, models, profile=DEFAULT_PROFILE, min_rms=DEFAULT_MIN_RMS, *,
                  semantic_scorer=None, submit_semantic=None, fusion_policy=None, denoiser=None,
-                 asr_audio=None, require_acoustic_end=False):
+                 asr_audio=None, require_acoustic_end=False, submit_acoustic=None):
         self.models = models
         self.vad = models.vad()
         self.profile = profile
-        self.gate = DurationGate(min_rms)
+        self.gate = FocusGate(min_rms) if profile == FOCUS_PROFILE else DurationGate(min_rms)
+        self.submit_acoustic = submit_acoustic
+        self._pending_score = None
         self.fusion_policy = fusion_policy or FusionPolicy()
         if profile == FUSION_PROFILE and semantic_scorer is None:
             raise ValueError("融合判停需要 FireRedChat 中文判停模型。")
@@ -139,7 +155,21 @@ class TurnEngine:
         self.sample = 0
         self.reset()
 
-    def reset(self, *, reset_audio=True):
+    @property
+    def speech_active(self):
+        """Three foreground blocks opened the stream and no endpoint closed it."""
+        return self.stream is not None
+
+    def _invalidate_score(self):
+        if self._pending_score is not None:
+            self._pending_score.cancel()
+            self._pending_score = None
+
+    def reset(self):
+        self._invalidate_score()
+        if isinstance(self.gate, FocusGate):
+            self.gate.reset()
+        self.wait_for_pause = False
         self.recent = deque(maxlen=8)
         self.asr_recent = deque(maxlen=8)
         self.audio = deque(maxlen=250)
@@ -158,15 +188,22 @@ class TurnEngine:
         if self.semantic is not None:
             self.semantic.reset()
         self.vad.reset()
-        if reset_audio and self.denoiser is not None:
+        if self.denoiser is not None:
             self.denoiser.reset()
 
     def feed(self, block: np.ndarray) -> list[TurnEvent]:
         self.sample += BLOCK
-        decoded_block = self.denoiser(block) if self.denoiser is not None else block
         level = float(np.sqrt(np.mean(block * block)))
         foreground = self.gate.accepts(self.vad.score(block), level)
+        if self.wait_for_pause:
+            # A runaway microphone must not start a second stream mid-sentence.
+            self.silence_ms = 0 if foreground else self.silence_ms + BLOCK_MS
+            if self.silence_ms >= SMART_TURN_PAUSE_MS:
+                self.reset()
+            return []
+        decoded_block = self.denoiser(block) if self.denoiser is not None else block
         if foreground:
+            self._invalidate_score()
             self.peak_rms = max(self.peak_rms, level)
             self.speech_end = self.sample
             if self.silence_ms >= SMART_TURN_PAUSE_MS:
@@ -200,10 +237,25 @@ class TurnEngine:
             self.silence_ms += BLOCK_MS
 
         events = []
+        decoded = False
         audio_threshold = self.fusion_policy.audio_threshold if self.semantic is not None else SMART_TURN_THRESHOLD
-        if (self.silence_ms >= SMART_TURN_PAUSE_MS and self.score is None
-                and (self.profile != "fixed-vad" or self.require_acoustic_end)):
-            self.score = self.models.smart_score(np.concatenate(self.audio))
+        needs_score = self.profile != "fixed-vad" or self.require_acoustic_end
+        # A rejected frame contributes exactly QUIET to the acoustic window.
+        # Precompute that one possible window, never a decision. If either of
+        # the next two frames contains speech, discard this result.
+        if (needs_score and self.submit_acoustic is not None
+                and self.silence_ms + 2 * BLOCK_MS >= SMART_TURN_PAUSE_MS
+                and self.silence_ms + BLOCK_MS < SMART_TURN_PAUSE_MS):
+            window = np.concatenate((*self.audio, QUIET, QUIET))[-8 * RATE:]
+            self._pending_score = self.submit_acoustic(self.models.smart_score, window)
+        if needs_score and self.silence_ms >= SMART_TURN_PAUSE_MS and self.score is None:
+            if self._pending_score is None:
+                self.score = self.models.smart_score(np.concatenate(self.audio))
+            else:
+                self._decode(asr_samples)
+                decoded = True
+                pending, self._pending_score = self._pending_score, None
+                self.score = pending.result()
             events.append(TurnEvent(Decision.WAIT, "", self.sample, self.silence_ms, self.score,
                                     audio_threshold=audio_threshold))
 
@@ -211,7 +263,8 @@ class TurnEngine:
         semantic_state = None
         if self.semantic is not None:
             # The endpoint must see any ASR revision produced by this same frame.
-            self._decode(asr_samples)
+            if not decoded:
+                self._decode(asr_samples)
             tolerance_samples = self.fusion_policy.transcript_lag_ms * RATE // 1000
             semantic_score = self.semantic.usable_score(self.speech_end, tolerance_samples,
                                                         after=self.semantic_after)
@@ -248,13 +301,19 @@ class TurnEngine:
         if self.semantic is None and decision is Decision.WAIT and self.turn_samples >= 12 * RATE:
             decision = (Decision.DROP if self.require_acoustic_end and self.silence_ms < SMART_TURN_PAUSE_MS
                         else Decision.CLARIFY)
+        # Leave headroom for finalization before the provider's 20 s task limit.
+        if self.semantic is not None and decision is Decision.WAIT and self.turn_samples >= 18 * RATE:
+            event = TurnEvent(Decision.DROP, "", self.sample, self.silence_ms, self.score)
+            self.reset()
+            self.wait_for_pause = True
+            return [*events, event]
         if decision is Decision.WAIT:
-            if self.semantic is None:
+            if self.semantic is None and not decoded:
                 self._decode(asr_samples)
             return events
 
         stream, partial_text = self.stream, self.text
-        frame_pending = self.semantic is None
+        frame_pending = self.semantic is None and not decoded
         if frame_pending and decision is not Decision.DROP:
             self._send_asr_audio(asr_samples)
 
@@ -267,7 +326,7 @@ class TurnEngine:
         events.append(TurnEvent(decision, "", self.sample, self.silence_ms, self.score, final_text,
                                 semantic_score=semantic_score, semantic_state=semantic_state,
                                 audio_threshold=audio_threshold))
-        self.reset(reset_audio=False)
+        self.reset()
         return events
 
     def _decode(self, samples):

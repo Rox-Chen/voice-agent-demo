@@ -163,9 +163,11 @@ class ManualSpeakerEvidence:
 class SegmentCall:
     """Attribute PCM before streaming it, while previous segment finals are pending."""
 
-    def __init__(self, model, recognizer, scorer, observe=lambda *args, **kwargs: None, *, submit_semantic=None):
+    def __init__(self, model, recognizer, scorer, observe=lambda *args, **kwargs: None, *,
+                 submit_semantic=None, denoiser=None):
         self.model = model
         self.recognizer = recognizer
+        self.denoiser = denoiser
         if submit_semantic is None:
             submit_semantic = lambda score, text: asyncio.get_running_loop().run_in_executor(None, score, text)
         self.turn = SentenceTurn(scorer, submit=submit_semantic)
@@ -174,7 +176,7 @@ class SegmentCall:
 
     def _initialize(self):
         self.tracker = SpeakerSegments(self.model.frame_samples)
-        self.pcm = bytearray()
+        self.asr_pcm = bytearray()
         self.first_sample = self.received_sample = self.sent_sample = 0
         self.listening_start = 0
         self.pending = deque()
@@ -198,6 +200,8 @@ class SegmentCall:
         if self.manual_active:
             return False
         await self.close()
+        if self.denoiser is not None:
+            self.denoiser.reset()
         self.turn_has_recovery = False
         self.tracker.finish_turn()
         self.tracker.clear_preference()
@@ -211,6 +215,7 @@ class SegmentCall:
     def seal_manual(self):
         if not self.manual_active or self.manual_final is not None:
             return None
+        self._flush_manual_audio()
         self.manual_final = self.recognizer.finish_segment()
         if self.manual_final is None:
             self.manual_start = None
@@ -258,6 +263,8 @@ class SegmentCall:
     async def reset(self):
         await self.close()
         self.model.reset()
+        if self.denoiser is not None:
+            self.denoiser.reset()
         self._initialize()
 
     async def close(self):
@@ -278,8 +285,14 @@ class SegmentCall:
         await self.recognizer.close()
 
     async def feed(self, samples, *, listening=True, interrupt_samples=0):
-        pcm = np.clip(samples * 32768, -32768, 32767).astype("<i2").tobytes()
-        self.pcm.extend(pcm)
+        score_task = asyncio.to_thread(self.model.feed, samples)
+        if self.denoiser is None:
+            decoded_samples, frames = samples, await score_task
+        else:
+            decoded_samples, frames = await asyncio.gather(
+                asyncio.to_thread(self.denoiser, samples), score_task)
+        asr_pcm = np.clip(decoded_samples * 32768, -32768, 32767).astype("<i2").tobytes()
+        self.asr_pcm.extend(asr_pcm)
         self.received_sample += len(samples)
         was_manual = self.manual_active
         if not listening or was_manual:
@@ -289,7 +302,6 @@ class SegmentCall:
                 max(self.first_sample, self.received_sample - interrupt_samples), self.received_sample)
         elif not listening:
             self.interrupt_evidence = None
-        frames = await asyncio.to_thread(self.model.feed, samples)
         outgoing = bytearray()
         forward = listening and not was_manual and self.interrupt_evidence is None
         if forward or was_manual:
@@ -307,7 +319,7 @@ class SegmentCall:
         if self.interrupt_evidence is not None:
             discard = min(discard, self.interrupt_evidence.start - self.first_sample)
         if discard:
-            del self.pcm[:2 * discard]
+            del self.asr_pcm[:2 * discard]
             self.first_sample += discard
         if was_manual:
             if self.manual_active and self.manual_final is None:
@@ -316,7 +328,12 @@ class SegmentCall:
                     await self.close()
                     self.sent_sample = self.received_sample
                 elif listening:
-                    self.recognizer.feed_nowait(pcm)
+                    outgoing = bytearray()
+                    self._append_asr(outgoing, self.sent_sample, self.received_sample)
+                    if outgoing:
+                        self.recognizer.feed_nowait(bytes(outgoing))
+                else:
+                    self.sent_sample = self.received_sample
             return None
         complete = self._finals(listening=forward)
         if (complete is None and self.last_boundary and not self.pending and self.tracker.tail is None
@@ -329,6 +346,34 @@ class SegmentCall:
             self.failed = False
             self.last_boundary = 0
         return complete
+
+    @property
+    def denoise_delay(self):
+        return getattr(self.denoiser, "delay_samples", 0) if self.denoiser is not None else 0
+
+    def _append_asr(self, outgoing, start, stop):
+        delay = self.denoise_delay
+        available_stop = self.first_sample + len(self.asr_pcm) // 2 - delay
+        start = max(start, self.first_sample - delay)
+        stop = min(stop, available_stop)
+        if start >= stop:
+            return
+        first = 2 * (start + delay - self.first_sample)
+        last = 2 * (stop + delay - self.first_sample)
+        outgoing.extend(self.asr_pcm[first:last])
+        self.sent_sample = stop
+
+    def _flush_manual_audio(self):
+        delay = self.denoise_delay
+        if delay <= 0:
+            return
+        remaining = max(0, self.received_sample - self.sent_sample)
+        flushed = self.denoiser(np.zeros(delay, dtype=np.float32))
+        if remaining:
+            pcm = np.clip(flushed * 32768, -32768, 32767).astype("<i2").tobytes()
+            self.recognizer.feed_nowait(pcm[-2 * remaining:])
+            self.sent_sample = self.received_sample
+        self.denoiser.reset()
 
     def _recover_interruption(self, outgoing):
         evidence = self.interrupt_evidence
@@ -384,6 +429,7 @@ class SegmentCall:
         if boundary is not None:
             self.gap_has_other_speaker = False
             self.last_boundary = boundary
+            self._append_asr(outgoing, self.sent_sample, boundary)
             if outgoing:
                 self.recognizer.feed_nowait(bytes(outgoing))
                 outgoing.clear()
@@ -408,9 +454,7 @@ class SegmentCall:
             self.gap_has_other_speaker = False
             start = max(self.first_sample, self.sent_sample, first_allowed_sample, start)
             stop = min(track.sample, self.received_sample)
-            if start < stop:
-                outgoing.extend(self.pcm[2 * (start - self.first_sample):2 * (stop - self.first_sample)])
-                self.sent_sample = stop
+            self._append_asr(outgoing, start, stop)
         elif track.tail is not None and any(score >= .35 for slot, score in enumerate(scores) if slot != track.target):
             self.gap_has_other_speaker = True
 

@@ -6,6 +6,8 @@ FRAME = 160
 
 
 class BufferedDenoiser:
+    delay_samples = FRAME
+
     def __init__(self, process_frame):
         self._process_frame = process_frame
         self.reset()
@@ -27,6 +29,10 @@ class BufferedDenoiser:
 
 
 class RNNoiseFilter(BufferedDenoiser):
+    # BufferedDenoiser waits for a complete frame and RNNoise's analysis /
+    # synthesis returns the preceding frame.
+    delay_samples = 2 * FRAME
+
     def __init__(self):
         from pyrnnoise import RNNoise
         from scipy.signal import resample_poly

@@ -12,6 +12,7 @@ from pathlib import Path
 import numpy as np
 from aiohttp import ClientSession, ClientTimeout, web
 
+from . import __version__
 from .bailian import (ASR_MODEL, CHAT_MODEL, TTS_MODEL, TTS_VOICE, BailianASR, BailianChat,
                       BailianSpeech, RecoveringSegmentASR, bailian_connector)
 from .blind_stream import LivePrimaryAudio
@@ -47,6 +48,7 @@ def replay(make_turn, wav_path):
 
 def main():
     parser = argparse.ArgumentParser(description="Local Mandarin WebCall")
+    parser.add_argument("--version", action="version", version=f"WebCall v{__version__}")
     parser.add_argument("--models", type=Path, default=Path("models"))
     parser.add_argument("--min-rms", type=float, default=DEFAULT_MIN_RMS)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -142,14 +144,17 @@ def main():
     except ValueError as error:
         parser.exit(1, f"{error}\n")
 
-    def make_turn(settings=defaults, submit_semantic=None, *, asr_audio=None):
+    def make_denoiser(settings):
+        return RNNoiseFilter() if settings.denoise == "rnnoise" else None
+
+    def make_turn(settings=defaults, submit_semantic=None, *, asr_audio=None, submit_acoustic=None):
         deadline_ms = (max(args.endpoint_deadline_ms, settings.confirmation_ms) if use_bailian else 2000)
         return TurnEngine(
             models, settings.profile, settings.min_rms, semantic_scorer=semantic,
             submit_semantic=submit_semantic,
             fusion_policy=FusionPolicy(min_pause_ms=settings.min_pause_ms,
                                        confirmation_ms=settings.confirmation_ms, deadline_ms=deadline_ms),
-            denoiser=RNNoiseFilter() if settings.denoise == "rnnoise" else None,
+            denoiser=make_denoiser(settings), submit_acoustic=submit_acoustic,
             asr_audio=asr_audio,
             require_acoustic_end=use_bailian,
         )
@@ -194,13 +199,13 @@ def main():
         def make_recognizer():
             return BailianASR(client, f"wss://{host}/api-ws/v1/inference", key, model=args.bailian_asr_model)
 
-        def make_segmented(observe):
+        def make_segmented(observe, settings):
             from .speaker_segments import SegmentCall
 
             recognizer = BailianASR(client, f"wss://{host}/api-ws/v1/inference", key,
                                     model=ASR_MODEL, reuse_connection=True, final_timeout=.8)
             return SegmentCall(diarizer.stream(), RecoveringSegmentASR(recognizer, models.asr, observe),
-                               semantic, observe, submit_semantic=worker.submit)
+                               semantic, observe, submit_semantic=worker.submit, denoiser=make_denoiser(settings))
 
         def make_personal_vad(settings):
             return PersonalVADSession(personal, models.vad(), min_rms=settings.min_rms,
@@ -236,14 +241,17 @@ def main():
             recording_settings.update(asr_model=args.bailian_asr_model, chat_model=args.bailian_chat_model,
                                       tts_model=args.bailian_tts_model, tts_voice=args.bailian_tts_voice,
                                       endpoint_deadline_ms=args.endpoint_deadline_ms)
-        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="turn-semantics") as worker:
+        with (ThreadPoolExecutor(max_workers=1, thread_name_prefix="turn-semantics") as worker,
+              ThreadPoolExecutor(max_workers=1, thread_name_prefix="turn-acoustic") as acoustic):
             app = create_app(
-                lambda settings, **kwargs: make_turn(settings, worker.submit, **kwargs), reply,
+                lambda settings, **kwargs: make_turn(settings, worker.submit, submit_acoustic=acoustic.submit,
+                                                     **kwargs), reply,
                 recording_dir=args.recordings_dir, recording_settings=recording_settings,
                 call_defaults=defaults, has_semantic=semantic is not None, has_rnnoise=has_rnnoise,
                 make_recognizer=make_recognizer if use_bailian else None,
                 stream_reply=cloud_reply if use_bailian else None,
-                make_interruption=lambda settings: InterruptDetector(models, settings.min_rms),
+                make_interruption=lambda settings: InterruptDetector(
+                    models, settings.min_rms, denoiser=make_denoiser(settings)),
                 make_personal_vad=make_personal_vad if personal is not None else None,
                 make_primary=make_primary if separator is not None else None,
                 make_segmented=make_segmented if diarizer is not None else None,

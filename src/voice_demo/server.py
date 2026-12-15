@@ -9,8 +9,9 @@ from pathlib import Path
 import numpy as np
 from aiohttp import WSMsgType, web
 
+from . import __version__
 from .call_recording import CallRecorder
-from .policy import Decision
+from .policy import FUSION_PROFILE, Decision
 from .settings import CallSettings
 from .turn import BLOCK, RATE, RecoveredTranscript, TurnEvent
 
@@ -27,6 +28,33 @@ def _context_clock(control):
     return {}
 
 
+async def finalize_endpoint(endpoint, recognizer):
+    """Resolve the local and optional cloud finals before admitting an LLM request."""
+    asr_details = {}
+    route_llm = endpoint.action in {Decision.ANSWER, Decision.CLARIFY}
+    if recognizer is not None and route_llm:
+        started = asyncio.get_running_loop().time()
+        event, cloud_text = await asyncio.gather(
+            asyncio.to_thread(endpoint.finalize), recognizer.finish())
+        cloud_text = (cloud_text or "").strip()
+        asr_details = {
+            "asr_source": "bailian" if cloud_text else "local",
+            "asr_finalize_ms": round((asyncio.get_running_loop().time() - started) * 1000),
+        }
+        if cloud_text:
+            event = replace(event, action=endpoint.action, text=cloud_text)
+    else:
+        if recognizer is not None:
+            await recognizer.close()
+        event = await asyncio.to_thread(endpoint.finalize)
+    # A requested clarification can be empty. A normal answer cannot.
+    if endpoint.action is Decision.CLARIFY and event.action is Decision.DROP:
+        event = replace(event, action=Decision.CLARIFY)
+    if event.action is Decision.ANSWER and not event.text.strip():
+        event = replace(event, action=Decision.DROP)
+    return event, asr_details
+
+
 def create_app(make_turn, speak, *, recording_dir=None, recording_settings=None,
                call_defaults=None, has_semantic=False, has_rnnoise=False, make_recognizer=None,
                stream_reply=None, make_interruption=None, make_personal_vad=None, make_primary=None,
@@ -38,7 +66,8 @@ def create_app(make_turn, speak, *, recording_dir=None, recording_settings=None,
         return web.FileResponse(WEB / "index.html")
 
     async def settings(request):
-        return web.json_response({"defaults": asdict(call_defaults or CallSettings()),
+        return web.json_response({"version": f"v{__version__}",
+                                  "defaults": asdict(call_defaults or CallSettings()),
                                   "semantic": has_semantic, "rnnoise": has_rnnoise,
                                   "voice_interrupt": make_interruption is not None,
                                   "pvad": make_personal_vad is not None, "skim": make_primary is not None,
@@ -69,8 +98,12 @@ def create_app(make_turn, speak, *, recording_dir=None, recording_settings=None,
             raise web.HTTPBadRequest(text=str(error)) from error
         if skim and (make_primary is None or options.pvad):
             raise web.HTTPBadRequest(text="SkiM 无声纹试用不可用，或与 pVAD 配置冲突。")
-        if segmented_requested and (make_segmented is None or skim or options.pvad or options.denoise != "off"):
-            raise web.HTTPBadRequest(text="主动分句试用不可用，或与 SkiM、pVAD、服务端降噪配置冲突。")
+        if segmented_requested and (make_segmented is None or skim or options.pvad):
+            raise web.HTTPBadRequest(text="主动分句试用不可用，或与 SkiM、pVAD 配置冲突。")
+        if segmented_requested and "profile" in request.query and options.profile != FUSION_PROFILE:
+            raise web.HTTPBadRequest(text="主动分句使用融合判停，请关闭其他判停策略。")
+        effective_profile = FUSION_PROFILE if segmented_requested else options.profile
+        diagnostics = request.query.get("diagnostics") == "1"
         async with app[ACTIVE]:
             recognizer = make_recognizer() if make_recognizer is not None and not segmented_requested else None
             try:
@@ -85,11 +118,11 @@ def create_app(make_turn, speak, *, recording_dir=None, recording_settings=None,
             if recording_dir is not None:
                 try:
                     call_recording_settings = dict(recording_settings or {})
-                    call_recording_settings.update(asdict(options))
+                    call_recording_settings.update(asdict(options), profile=effective_profile)
                     call_recording_settings["voice_interrupt"] = interruption is not None
                     call_recording_settings["skim"] = skim
                     call_recording_settings["segments"] = segmented_requested
-                    call_recording_settings["version"] = "v0.3.0-alpha.34"
+                    call_recording_settings["version"] = f"v{__version__}"
                     recorder = CallRecorder(recording_dir, call_recording_settings)
                 except OSError:
                     LOG.exception("Could not start call recording")
@@ -101,14 +134,16 @@ def create_app(make_turn, speak, *, recording_dir=None, recording_settings=None,
                 if recorder is not None:
                     recorder.event(kind, **details)
 
-            segmented = make_segmented(observe_segments) if segmented_requested else None
+            segmented = make_segmented(observe_segments, options) if segmented_requested else None
             end_reason = "disconnect"
             history = []
-            reply_task = None
             manual_task = None
             manual_review = None
             manual_review_sequence = 0
             reply_tasks = set()
+            reply_tasks_by_id = {}
+            uncommitted_users_by_reply = {}
+            continuation_users = ()
             reply_sequence = 0
             active_reply_id = None
             playback_reply_id = None
@@ -122,6 +157,7 @@ def create_app(make_turn, speak, *, recording_dir=None, recording_settings=None,
             meter_frames = 0
             meter_peak = 0.0
             enrollment_frames = 0
+            engine_lock = asyncio.Lock()
 
             async def finish_enrollment(state, *, reason=None):
                 nonlocal speaker
@@ -133,13 +169,45 @@ def create_app(make_turn, speak, *, recording_dir=None, recording_settings=None,
                     speaker = None
                 await socket.send_json({"type": "pvad_enrollment", "state": state, **details})
 
-            async def stop_reply(reply_id, *, speech=None):
-                nonlocal active_reply_id, playback_reply_id, pending_exchange, acoustic_tail
+            async def reset_engine():
+                async with engine_lock:
+                    await asyncio.to_thread(engine.reset)
+
+            async def clear_reply(reply_id, *, reset_engine_state=True):
+                nonlocal active_reply_id, playback_reply_id, playback_complete, pending_exchange
+                nonlocal first_render_seen, playback_text
+                if active_reply_id != reply_id:
+                    return False
+                active_reply_id = None
+                playback_reply_id = None
+                playback_complete = False
+                pending_exchange = None
+                first_render_seen = False
+                playback_text = ""
+                awaiting_browser_pcm.discard(reply_id)
+                uncommitted_users_by_reply.pop(reply_id, None)
+                if reset_engine_state:
+                    await reset_engine()
+                return True
+
+            async def clear_failed_reply(reply_id):
+                nonlocal acoustic_tail
                 audio_sent = playback_reply_id == reply_id
-                active_reply_id = playback_reply_id = pending_exchange = None
-                if reply_task is not None:
-                    reply_task.cancel()
-                engine.reset()
+                cleared = await clear_reply(reply_id, reset_engine_state=audio_sent)
+                if cleared and audio_sent:
+                    acoustic_tail = RATE // 8
+                    if interruption is not None:
+                        interruption.reset()
+                return cleared
+
+            async def stop_reply(reply_id, *, speech=None, reset_engine_state=True):
+                nonlocal acoustic_tail
+                audio_sent = playback_reply_id == reply_id
+                if not await clear_reply(reply_id, reset_engine_state=reset_engine_state):
+                    return False
+                task = reply_tasks_by_id.get(reply_id)
+                if task is not None and task is not asyncio.current_task() and not task.done():
+                    task.cancel()
                 if interruption is not None:
                     interruption.reset()
                 if speech is None and audio_sent:
@@ -149,9 +217,13 @@ def create_app(make_turn, speak, *, recording_dir=None, recording_settings=None,
                     details = ({"text": speech.text, "buffered_ms": len(speech.frames) * BLOCK * 1000 // RATE}
                                if speech is not None else {})
                     recorder.event(kind, reply_id=reply_id, audio_sent=audio_sent, **details)
-                await socket.send_json({"type": kind, "reply_id": reply_id})
+                try:
+                    await socket.send_json({"type": kind, "reply_id": reply_id})
+                except ConnectionError:
+                    pass
+                return True
 
-            async def answer(event, reply_id, submission_source=None):
+            async def answer(event, reply_id, submission_source=None, carried_users=()):
                 nonlocal active_reply_id, playback_reply_id, playback_complete, pending_exchange
                 nonlocal first_render_seen, playback_text
 
@@ -180,7 +252,7 @@ def create_app(make_turn, speak, *, recording_dir=None, recording_settings=None,
                 try:
                     exchange = None
                     user = {"role": "user", "content": event.text}
-                    messages = [*history, user]
+                    messages = [*history, *carried_users, user]
                     streamed = stream_reply is not None and request.query.get("stream_audio") == "1"
                     if stream_reply is not None:
                         text, rate, pcm = await stream_reply(
@@ -191,7 +263,7 @@ def create_app(make_turn, speak, *, recording_dir=None, recording_settings=None,
                             messages[-1] = {"role": "user", "content": "（本轮语音已结束，未识别出文字。）"}
                         text, rate, pcm = await speak(messages)
                     if event.text:
-                        exchange = (user, {"role": "assistant", "content": text})
+                        exchange = (*carried_users, user, {"role": "assistant", "content": text})
                     if active_reply_id != reply_id:
                         return
                     if recorder is not None:
@@ -215,41 +287,56 @@ def create_app(make_turn, speak, *, recording_dir=None, recording_settings=None,
                 except asyncio.CancelledError:
                     raise
                 except ConnectionError:
+                    await clear_failed_reply(reply_id)
                     return
                 except Exception as error:
-                    if active_reply_id != reply_id:
+                    if not await clear_failed_reply(reply_id):
                         return
-                    active_reply_id = None
-                    playback_reply_id = None
-                    pending_exchange = None
-                    engine.reset()
                     if recorder is not None:
                         recorder.event("reply_error", reply_id=reply_id, error_type=type(error).__name__)
                     try:
-                        await socket.send_json({"type": "error", "message": str(error), "reply_id": reply_id})
+                        await socket.send_json({"type": "error", "message": "回复生成失败，请重试。", "reply_id": reply_id})
                     except ConnectionError:
                         pass
 
-            async def start_answer(event, submission_source=None):
-                nonlocal reply_sequence, active_reply_id, playback_reply_id, playback_complete, reply_task
+            async def start_answer(event, submission_source=None, supersede_reply_id=None,
+                                   supersede_users=()):
+                nonlocal reply_sequence, active_reply_id, playback_reply_id, playback_complete
+                carried_users = tuple(supersede_users)
+                if supersede_reply_id is not None and active_reply_id == supersede_reply_id:
+                    await stop_reply(supersede_reply_id)
+                if active_reply_id is not None:
+                    return False
                 reply_sequence += 1
                 reply_id = reply_sequence
                 active_reply_id = reply_id
                 playback_reply_id = None
                 playback_complete = False
+                if event.text:
+                    uncommitted_users_by_reply[reply_id] = (
+                        *carried_users, {"role": "user", "content": event.text})
+                elif carried_users:
+                    uncommitted_users_by_reply[reply_id] = carried_users
                 if interruption is not None:
                     interruption.reset()
                 try:
                     await socket.send_json({"type": "thinking", "text": event.text, "reply_id": reply_id})
                 except ConnectionError:
-                    if active_reply_id == reply_id:
-                        active_reply_id = None
-                    return
+                    await clear_reply(reply_id)
+                    return False
                 if active_reply_id != reply_id:
-                    return
-                reply_task = asyncio.create_task(answer(event, reply_id, submission_source))
-                reply_tasks.add(reply_task)
-                reply_task.add_done_callback(reply_tasks.discard)
+                    return False
+                task = asyncio.create_task(answer(event, reply_id, submission_source, carried_users))
+                reply_tasks.add(task)
+                reply_tasks_by_id[reply_id] = task
+
+                def forget_reply(done):
+                    reply_tasks.discard(done)
+                    if reply_tasks_by_id.get(reply_id) is done:
+                        reply_tasks_by_id.pop(reply_id, None)
+
+                task.add_done_callback(forget_reply)
+                return True
 
             async def send_review(text, *, source=None):
                 nonlocal manual_review, manual_review_sequence
@@ -274,7 +361,8 @@ def create_app(make_turn, speak, *, recording_dir=None, recording_settings=None,
                 await socket.send_json({"type": "ready", "recording": recorder is not None, "reply_cancel": True,
                                         "voice_interrupt": interruption is not None, "pvad_enrollment": speaker is not None,
                                         "skim": skim, "segments": segmented_requested,
-                                        "manual_turn": segmented_requested})
+                                        "manual_turn": segmented_requested, "profile": effective_profile,
+                                        "denoise": options.denoise})
                 async for item in socket:
                     if item.type is WSMsgType.TEXT:
                         try:
@@ -355,7 +443,8 @@ def create_app(make_turn, speak, *, recording_dir=None, recording_settings=None,
                         if control.get("type") == "gap":
                             if recorder is not None:
                                 recorder.event("gap")
-                            engine.reset()
+                            continuation_users = ()
+                            await reset_engine()
                             if segmented is not None:
                                 was_manual = segmented.manual_active or manual_review is not None
                                 manual_review = None
@@ -397,10 +486,8 @@ def create_app(make_turn, speak, *, recording_dir=None, recording_settings=None,
                                 if pending_exchange is not None:
                                     history.extend(pending_exchange)
                                     del history[:-8]
-                                pending_exchange = None
-                                active_reply_id = None
                                 acoustic_tail = RATE // 8
-                                engine.reset()
+                                await clear_reply(reply_id)
                         continue
                     if item.type is not WSMsgType.BINARY:
                         continue
@@ -441,21 +528,28 @@ def create_app(make_turn, speak, *, recording_dir=None, recording_settings=None,
                             break
                     frames = (samples,)
                     interrupted = False
+                    supersede_reply_id = None
+                    supersede_users = ()
                     if active_reply_id is not None:
                         interrupted_id = active_reply_id
-                        if not (interruption is not None and echo_cancellation and playback_reply_id == interrupted_id):
+                        if playback_reply_id is None:
+                            supersede_reply_id = interrupted_id
+                            supersede_users = uncommitted_users_by_reply.get(interrupted_id, ())
+                        elif not (interruption is not None and echo_cancellation
+                                  and playback_reply_id == interrupted_id):
                             if segmented is not None:
                                 await segmented.feed(samples, listening=False)
                             continue
-                        speech = await asyncio.to_thread(interruption.feed, samples, playback_text)
-                        if active_reply_id == interrupted_id:
-                            if speech is None:
-                                if segmented is not None:
-                                    await segmented.feed(samples, listening=False)
-                                continue
-                            await stop_reply(interrupted_id, speech=speech)
-                            frames = speech.frames
-                            interrupted = True
+                        else:
+                            speech = await asyncio.to_thread(interruption.feed, samples, playback_text)
+                            if active_reply_id == interrupted_id:
+                                if speech is None:
+                                    if segmented is not None:
+                                        await segmented.feed(samples, listening=False)
+                                    continue
+                                await stop_reply(interrupted_id, speech=speech)
+                                frames = speech.frames
+                                interrupted = True
                     if acoustic_tail > 0:
                         acoustic_tail -= BLOCK
                         if segmented is not None:
@@ -470,8 +564,11 @@ def create_app(make_turn, speak, *, recording_dir=None, recording_settings=None,
                                 break
                         return events
 
+                    speech_active = False
                     if segmented is None:
-                        events = await asyncio.to_thread(feed_frames)
+                        async with engine_lock:
+                            events = await asyncio.to_thread(feed_frames)
+                            speech_active = getattr(engine, "speech_active", False)
                     else:
                         was_recording_manually = segmented.manual_active and (manual_task is None or manual_task.done())
                         if interrupted:
@@ -487,6 +584,14 @@ def create_app(make_turn, speak, *, recording_dir=None, recording_settings=None,
                         silence_ms = (segmented.received_sample - segmented.last_boundary) * 1000 // RATE
                         events = [TurnEvent(Decision.ANSWER, text, segmented.received_sample,
                                             silence_ms, None, semantic_state="complete")] if text else []
+                    if (supersede_reply_id is not None and playback_reply_id is None and speech_active):
+                        stopped = active_reply_id is None
+                        if active_reply_id == supersede_reply_id:
+                            stopped = await stop_reply(supersede_reply_id, reset_engine_state=False)
+                        if stopped:
+                            continuation_users = tuple(supersede_users)
+                        supersede_reply_id = None
+                        supersede_users = ()
                     for event in events:
                         LOG.info("turn action=%s sample=%d silence_ms=%d smart_turn=%s",
                                  event.action.value, event.sample, event.silence_ms, event.score)
@@ -509,33 +614,24 @@ def create_app(make_turn, speak, *, recording_dir=None, recording_settings=None,
                                                                          event.silence_ms * RATE // 1000)}),
                                                semantic_score=event.semantic_score,
                                                semantic_state=event.semantic_state)
-                            endpoint = event
-                            asr_details = {}
-                            route_llm = endpoint.action in {Decision.ANSWER, Decision.CLARIFY}
-                            if recognizer is not None and route_llm:
-                                started = asyncio.get_running_loop().time()
-                                event, cloud_text = await asyncio.gather(
-                                    asyncio.to_thread(endpoint.finalize), recognizer.finish())
-                                asr_details = {
-                                    "asr_source": "bailian" if cloud_text else "local",
-                                    "asr_finalize_ms": round((asyncio.get_running_loop().time() - started) * 1000),
-                                }
-                                if cloud_text:
-                                    event = replace(event, action=endpoint.action, text=cloud_text)
-                            else:
-                                if recognizer is not None:
-                                    await recognizer.close()
-                                event = await asyncio.to_thread(endpoint.finalize)
-                            if route_llm and event.action is Decision.DROP:
-                                event = replace(event, action=endpoint.action)
+                            event, asr_details = await finalize_endpoint(event, recognizer)
                             if recorder is not None:
-                                if route_llm:
+                                if event.action in {Decision.ANSWER, Decision.CLARIFY}:
                                     asr_details.update(reply_id=reply_sequence + 1, llm_routed=True)
                                 recorder.event("decision", action=event.action.value, text=event.text,
                                                score=event.score, silence_ms=event.silence_ms, **asr_details)
+                            if diagnostics:
+                                await socket.send_json({"type": "turn_result", "action": event.action.value,
+                                                        "silence_ms": event.silence_ms, "score": event.score,
+                                                        "semantic_state": event.semantic_state})
                         if event.action in {Decision.ANSWER, Decision.CLARIFY}:
-                            await start_answer(event)
+                            carried_users = continuation_users or supersede_users
+                            await start_answer(event, supersede_reply_id=supersede_reply_id,
+                                               supersede_users=carried_users)
+                            continuation_users = ()
                             break
+                        if event.action is Decision.DROP:
+                            continuation_users = ()
             finally:
                 for task in reply_tasks:
                     task.cancel()

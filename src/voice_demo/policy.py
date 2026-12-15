@@ -10,6 +10,7 @@ LONG_TURN_MS = 1500
 CAUTIOUS_PAUSE_MS = 768
 LONG_FUSION_PAUSE_MS = 704
 FUSION_PROFILE = "fusion"
+FOCUS_PROFILE = "focus"
 
 
 class Decision(Enum):

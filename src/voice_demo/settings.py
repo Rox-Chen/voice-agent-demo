@@ -3,10 +3,10 @@
 from dataclasses import dataclass, replace
 from math import isfinite
 
-from .policy import DEFAULT_PROFILE, FUSION_PROFILE
+from .policy import DEFAULT_PROFILE, FOCUS_PROFILE, FUSION_PROFILE
 from .turn import DEFAULT_MIN_RMS
 
-PROFILES = ("fixed-vad", "smart-turn", DEFAULT_PROFILE, "hybrid-turn", FUSION_PROFILE)
+PROFILES = ("fixed-vad", "smart-turn", DEFAULT_PROFILE, FOCUS_PROFILE, "hybrid-turn", FUSION_PROFILE)
 DENOISERS = ("off", "rnnoise")
 
 
@@ -58,6 +58,8 @@ class CallSettings:
             raise ValueError("FireRedChat 模型不可用。")
         if settings.denoise == "rnnoise" and not has_rnnoise:
             raise ValueError("RNNoise 降噪不可用。")
+        if settings.profile == FOCUS_PROFILE and settings.pvad:
+            raise ValueError("Focus 无声纹近讲不支持同时注册声纹。")
         if settings.pvad and not has_pvad:
             raise ValueError("pVAD 模型不可用。")
         if not .10 <= settings.pvad_threshold <= .80 or not 0 <= settings.pvad_hold_ms <= 640:
