@@ -1,0 +1,23 @@
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+
+# Model weights and local audio data
+/models/
+/model-cache/
+/recordings/
+/fixtures/private/
+/runs/
+
+# Python and Swift build outputs
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+*.py[cod]
+.build/
+.DS_Store
+
+# Local package metadata
+*.egg-info/

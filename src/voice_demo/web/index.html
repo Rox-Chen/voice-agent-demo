@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>WebCall</title>
+  <style>
+    :root { color-scheme: light; font: 16px system-ui, sans-serif; color: #21352d; background: #f1f4ee; }
+    body { display: grid; place-items: center; min-height: 100svh; margin: 0; }
+    main { box-sizing: border-box; width: min(34rem, calc(100% - 2rem)); background: #fff; padding: clamp(1.5rem, 6vw, 3rem); border: 1px solid #d4ded5; border-radius: 1.25rem; }
+    h1 { margin: 0 0 .5rem; font-size: 2.25rem; letter-spacing: -.04em; }
+    #status { min-height: 3em; color: #3d5b4d; }
+    .input { margin: 1rem 0 0; color: #3d5b4d; font-size: .9rem; }
+    meter { display: block; width: 100%; height: .75rem; margin-top: .35rem; }
+    .controls { display: flex; flex-wrap: wrap; gap: .75rem; }
+    button { border: 1px solid transparent; border-radius: .6rem; padding: .65rem 1rem; font: inherit; cursor: pointer; }
+    #start { background: #255740; color: white; }
+    #end { border-color: #dbc3bb; color: #802e29; background: #fff9f6; }
+    #stop-reply, #manual-turn, #manual-discard { border-color: #b5c9bb; color: #255740; background: #fff; }
+    button:disabled { cursor: default; opacity: .45; }
+    dl { border-top: 1px solid #d4ded5; margin-top: 1.75rem; padding-top: 1.2rem; }
+    dt { font-weight: 650; }
+    dd { margin: .4rem 0 1rem; overflow-wrap: anywhere; }
+    details { margin-top: 1.25rem; border-top: 1px solid #d4ded5; padding-top: .85rem; }
+    summary { cursor: pointer; color: #255740; }
+    fieldset { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: .75rem; margin: .8rem 0 0; border: 0; padding: 0; }
+    fieldset label { display: grid; gap: .25rem; color: #3d5b4d; font-size: .9rem; }
+    select, input { box-sizing: border-box; width: 100%; min-height: 2.35rem; padding: .25rem .4rem; font: inherit; color: #21352d; border: 1px solid #b5c9bb; border-radius: .35rem; background: #fff; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>WebCall</h1>
+  <p id="status" role="status">未通话</p>
+  <div class="controls">
+    <button id="start" type="button" disabled>开始通话</button>
+    <button id="skip-pvad" type="button" hidden>跳过声纹注册</button>
+    <button id="stop-reply" type="button" hidden>停止回复</button>
+    <button id="manual-turn" type="button" hidden>开始手动说话</button>
+    <button id="manual-discard" type="button" hidden>取消转写</button>
+    <button id="end" type="button" disabled>挂断</button>
+  </div>
+  <p id="recording" class="input" hidden>本通话正在录音并保存到本机。</p>
+  <p id="call-options" class="input" hidden></p>
+  <div id="input" class="input" hidden>
+    <label for="level" id="input-status">等待麦克风送来声音…</label>
+    <meter id="level" min="0" max="0.05" value="0"></meter>
+  </div>
+  <dl id="transcript" hidden>
+    <dt>你说</dt><dd id="heard">—</dd>
+    <dt>助手</dt><dd id="reply">—</dd>
+  </dl>
+  <details>
+    <summary>音频设置</summary>
+    <form id="audio-settings">
+      <fieldset id="audio-fields" disabled>
+        <label>判停策略<select name="profile">
+          <option value="audio-turn">Smart Turn 音频</option>
+          <option value="fusion">Smart Turn + FireRedChat</option>
+        </select></label>
+        <label>额外降噪<select name="denoise">
+          <option value="off">关闭</option>
+          <option value="rnnoise">RNNoise</option>
+        </select></label>
+        <label>语音打断<select name="voice_interrupt">
+          <option value="1">开启（识别明确打断指令）</option>
+          <option value="0">关闭</option>
+        </select></label>
+        <label>近讲音量门槛<input name="min_rms" type="number" min="0.0001" max="0.9999" step="0.0001" required value="0.006"></label>
+        <label>快速提交停顿（ms）<input name="min_pause_ms" type="number" min="250" max="800" required value="256"></label>
+        <label>低分确认停顿（ms）<input name="confirmation_ms" type="number" min="250" max="1600" required value="900"></label>
+        <label>目标说话人 pVAD<select name="pvad" aria-describedby="pvad-help">
+          <option value="0">关闭</option>
+          <option value="1">开启（实验）</option>
+        </select></label>
+        <label>目标语音阈值<input name="pvad_threshold" type="number" min="0.10" max="0.80" step="0.05" required value="0.30"></label>
+        <label>尾音保留（ms）<input name="pvad_hold_ms" type="number" min="0" max="640" step="32" required value="256"></label>
+      </fieldset>
+      <p id="pvad-help" class="input">开启后请在安静处靠近麦克风读一句话。阈值越高，越容易漏掉较轻的语音。注册数据仅在本次通话的本机内存中使用。</p>
+    </form>
+  </details>
+</main>
+<script type="module" src="/assets/call.js?v=12"></script>
+</body>
+</html>

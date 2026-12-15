@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'unsafe-inline'; media-src blob:; base-uri 'none'; form-action 'none'">
+  <title>WebCall 听音标注</title>
+  <script src="annotate-call.js" defer></script>
+  <style>
+    :root { color-scheme: light dark; font: 15px/1.5 system-ui, sans-serif; --line: #7c899b66; }
+    body { max-width: 64rem; padding: 1.5rem; margin: auto; }
+    h1 { font-size: 1.55rem; margin: 0 0 .4rem; }
+    h2 { font-size: 1.05rem; }
+    p { max-width: 57rem; margin: .45rem 0 1rem; }
+    .controls, .fields { display: flex; align-items: end; flex-wrap: wrap; gap: .7rem 1rem; }
+    label { display: grid; gap: .25rem; }
+    input, select, button { font: inherit; }
+    input[type="number"] { width: 7.5em; }
+    button { min-height: 1.9rem; padding-inline: .65rem; }
+    audio { display: block; margin: 1rem 0 .65rem; width: 100%; }
+    canvas { display: block; width: 100%; height: 9rem; margin: .65rem 0; cursor: crosshair;
+      background: Canvas; border: 1px solid var(--line); color: #416888; --cursor: #b95316; --selection: #517eae28; }
+    @media (prefers-color-scheme: dark) { canvas { color: #87b6dc; --cursor: #ffc08b; } }
+    fieldset { margin: 1.2rem 0; padding: .8rem; border: 1px solid var(--line); }
+    .clock { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: .45rem 1rem; }
+    table { border-collapse: collapse; width: 100%; }
+    th, td { padding: .45rem .3rem; text-align: left; border-bottom: 1px solid var(--line); }
+    td button + button { margin-left: .45rem; }
+    .scroll { overflow-x: auto; margin-block: .45rem 1rem; }
+  </style>
+</head>
+<body>
+  <h1>WebCall 听音标注</h1>
+  <p>从本机载入 <code>microphone.wav</code>。点击波形定位，标出主讲开始、尾音和计分截止。普通问答给提交留最多 3 秒，到下一轮开始为止。主动打断标用户开口，语音挂断标指令尾音。纯播报只需标起止。</p>
+  <div class="controls">
+    <label>麦克风 WAV<input id="file" type="file" accept=".wav,audio/wav"></label>
+    <label>已有标注 JSON<input id="labels" type="file" accept=".json,application/json"></label>
+  </div>
+  <p id="status" role="status">文件和标注保留在本机。</p>
+  <audio id="audio" controls preload="metadata"></audio>
+  <div class="clock">
+    <label>波形视窗<select id="zoom"><option value="4">4 秒</option><option value="12" selected>12 秒</option><option value="30">30 秒</option></select></label>
+    <span>视窗 <output id="range">—</output></span>
+    <span>播放位置 <output id="position">—</output></span>
+  </div>
+  <canvas id="wave" aria-label="麦克风波形，点击改变播放位置"></canvas>
+  <form id="form">
+    <fieldset id="annotation" disabled>
+      <legend>添加区间</legend>
+      <div class="fields">
+        <label>场景<select id="group"></select></label>
+        <label>主讲开始（秒）<input id="start" type="number" min="0" step="any"><button type="button" id="mark-start">取播放位置</button></label>
+        <label>主讲尾音（秒）<input id="tail" type="number" min="0" step="any"><button type="button" id="mark-tail">取播放位置</button></label>
+        <label>计分截止（秒）<input id="end" type="number" min="0" step="any"><button type="button" id="mark-end">取播放位置</button></label>
+        <button type="submit">添加标注</button>
+      </div>
+    </fieldset>
+  </form>
+  <h2>已标注区间</h2>
+  <div class="scroll">
+    <table>
+      <thead><tr><th>场景</th><th>开始（秒）</th><th>尾音（秒）</th><th>截止（秒）</th><th>操作</th></tr></thead>
+      <tbody id="regions"></tbody>
+    </table>
+  </div>
+  <button type="button" id="export">导出标注 JSON</button>
+</body>
+</html>
