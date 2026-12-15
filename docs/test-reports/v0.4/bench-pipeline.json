@@ -1,0 +1,183 @@
+{
+  "schema_version": 1,
+  "sample_rate_hz": 16000,
+  "block_samples": 512,
+  "repeats": 10,
+  "recording_count": 2,
+  "warmup_runs_per_variant": 1,
+  "schedule": "recording-major cyclic variant rotation",
+  "privacy": "aggregate metrics only; no paths, audio, transcripts, or per-run rows",
+  "variants": {
+    "audio-turn-serial": {
+      "runs": 20,
+      "block_latency": {
+        "count": 1980,
+        "p50_ms": 0.119542,
+        "p95_ms": 7.299585,
+        "p99_ms": 20.709125
+      },
+      "smart_trigger_block_latency": {
+        "count": 20,
+        "p50_ms": 34.075895,
+        "p95_ms": 36.004841,
+        "p99_ms": 36.185468
+      },
+      "smart_inference_latency": {
+        "count": 20,
+        "p50_ms": 33.907125,
+        "p95_ms": 35.799933,
+        "p99_ms": 35.973719
+      },
+      "finalize_latency": {
+        "count": 20,
+        "p50_ms": 8.251562,
+        "p95_ms": 9.01665,
+        "p99_ms": 10.800496
+      },
+      "total_rtf": 0.02735575,
+      "asr_pcm_changed_ratio_vs_focus_serial": 0.03349878,
+      "results": {
+        "stable_across_repeats": true,
+        "matches_focus_serial": true,
+        "match_rate_vs_focus_serial": 1.0
+      }
+    },
+    "focus-serial": {
+      "runs": 20,
+      "block_latency": {
+        "count": 1970,
+        "p50_ms": 0.120458,
+        "p95_ms": 7.293906,
+        "p99_ms": 18.68522
+      },
+      "smart_trigger_block_latency": {
+        "count": 20,
+        "p50_ms": 34.099896,
+        "p95_ms": 35.674015,
+        "p99_ms": 36.023203
+      },
+      "smart_inference_latency": {
+        "count": 20,
+        "p50_ms": 33.928541,
+        "p95_ms": 35.500249,
+        "p99_ms": 35.83335
+      },
+      "finalize_latency": {
+        "count": 20,
+        "p50_ms": 8.293355,
+        "p95_ms": 9.021286,
+        "p99_ms": 9.241591
+      },
+      "total_rtf": 0.02729088,
+      "asr_pcm_changed_ratio_vs_focus_serial": 0.0,
+      "results": {
+        "stable_across_repeats": true,
+        "matches_focus_serial": true,
+        "match_rate_vs_focus_serial": 1.0
+      }
+    },
+    "focus-parallel": {
+      "runs": 20,
+      "block_latency": {
+        "count": 1970,
+        "p50_ms": 0.120709,
+        "p95_ms": 7.34119,
+        "p99_ms": 17.540769
+      },
+      "smart_trigger_block_latency": {
+        "count": 20,
+        "p50_ms": 33.918979,
+        "p95_ms": 35.642352,
+        "p99_ms": 35.92447
+      },
+      "smart_inference_latency": {
+        "count": 20,
+        "p50_ms": 34.085021,
+        "p95_ms": 35.879821,
+        "p99_ms": 36.013897
+      },
+      "finalize_latency": {
+        "count": 20,
+        "p50_ms": 8.087125,
+        "p95_ms": 8.79454,
+        "p99_ms": 9.131441
+      },
+      "total_rtf": 0.02710493,
+      "asr_pcm_changed_ratio_vs_focus_serial": 0.0,
+      "results": {
+        "stable_across_repeats": true,
+        "matches_focus_serial": true,
+        "match_rate_vs_focus_serial": 1.0
+      }
+    },
+    "focus-parallel-rnnoise": {
+      "runs": 20,
+      "block_latency": {
+        "count": 1970,
+        "p50_ms": 1.946625,
+        "p95_ms": 8.292858,
+        "p99_ms": 17.291995
+      },
+      "smart_trigger_block_latency": {
+        "count": 20,
+        "p50_ms": 32.579166,
+        "p95_ms": 33.92275,
+        "p99_ms": 34.041817
+      },
+      "smart_inference_latency": {
+        "count": 20,
+        "p50_ms": 34.278021,
+        "p95_ms": 35.634145,
+        "p99_ms": 36.059429
+      },
+      "finalize_latency": {
+        "count": 20,
+        "p50_ms": 8.178792,
+        "p95_ms": 9.17775,
+        "p99_ms": 9.384217
+      },
+      "total_rtf": 0.07453989,
+      "asr_pcm_changed_ratio_vs_focus_serial": 0.69094781,
+      "results": {
+        "stable_across_repeats": true,
+        "matches_focus_serial": true,
+        "match_rate_vs_focus_serial": 1.0
+      }
+    }
+  },
+  "comparisons": {
+    "focus_serial_vs_audio_turn": {
+      "candidate": "focus-serial",
+      "baseline": "audio-turn-serial",
+      "interpretation": "negative deltas are faster",
+      "block_p50_delta_ms": 0.000916,
+      "block_p95_delta_ms": -0.005679,
+      "smart_trigger_p50_delta_ms": 0.024001,
+      "smart_trigger_p95_delta_ms": -0.330826,
+      "total_rtf_delta": -6.487e-05,
+      "total_rtf_delta_percent": -0.2371
+    },
+    "focus_parallel_vs_serial": {
+      "candidate": "focus-parallel",
+      "baseline": "focus-serial",
+      "interpretation": "negative deltas are faster",
+      "block_p50_delta_ms": 0.000251,
+      "block_p95_delta_ms": 0.047284,
+      "smart_trigger_p50_delta_ms": -0.180917,
+      "smart_trigger_p95_delta_ms": -0.031663,
+      "total_rtf_delta": -0.00018595,
+      "total_rtf_delta_percent": -0.6814
+    },
+    "rnnoise_vs_focus_parallel": {
+      "candidate": "focus-parallel-rnnoise",
+      "baseline": "focus-parallel",
+      "interpretation": "negative deltas are faster",
+      "block_p50_delta_ms": 1.825916,
+      "block_p95_delta_ms": 0.951668,
+      "smart_trigger_p50_delta_ms": -1.339813,
+      "smart_trigger_p95_delta_ms": -1.719602,
+      "total_rtf_delta": 0.04743496,
+      "total_rtf_delta_percent": 175.0049
+    }
+  }
+}

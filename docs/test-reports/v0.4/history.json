@@ -1,0 +1,222 @@
+{
+  "manifest_sha256": "4f30f78dbef71399fdc531353812332f0c9f0b22c45b9783564a3352c6122fd5",
+  "denoise": false,
+  "parallel": false,
+  "arms": [
+    "audio-turn",
+    "focus"
+  ],
+  "p95_ms": [
+    0.26721925,
+    0.2224685
+  ],
+  "rtf": [
+    0.023096516843636637,
+    0.01861257643402358
+  ],
+  "splits": {
+    "dev": {
+      "n": 20,
+      "sources": 4,
+      "by_source_correct": [
+        [
+          3,
+          5
+        ],
+        [
+          4,
+          5
+        ],
+        [
+          4,
+          2
+        ],
+        [
+          4,
+          5
+        ]
+      ],
+      "counts": [
+        {
+          "timely": 14,
+          "correct": 15,
+          "drops": 2,
+          "clarifications": 0,
+          "late": 1,
+          "false_accept": 3,
+          "reject": 1,
+          "miss": 1
+        },
+        {
+          "timely": 13,
+          "correct": 17,
+          "drops": 3,
+          "clarifications": 0,
+          "reject": 4,
+          "miss": 3
+        }
+      ],
+      "by_group": {
+        "clean": [
+          {
+            "timely": 4
+          },
+          {
+            "timely": 4
+          }
+        ],
+        "quiet": [
+          {
+            "timely": 3,
+            "miss": 1
+          },
+          {
+            "timely": 3,
+            "miss": 1
+          }
+        ],
+        "overlap": [
+          {
+            "timely": 4
+          },
+          {
+            "timely": 3,
+            "miss": 1
+          }
+        ],
+        "tail": [
+          {
+            "late": 1,
+            "timely": 3
+          },
+          {
+            "timely": 3,
+            "miss": 1
+          }
+        ],
+        "background": [
+          {
+            "false_accept": 3,
+            "reject": 1
+          },
+          {
+            "reject": 4
+          }
+        ]
+      },
+      "paired": {
+        "count": 12,
+        "p50_ms": [
+          268.0,
+          204.0
+        ],
+        "delta_p50_ms": -64.0,
+        "p90_ms": [
+          748.0,
+          744.8
+        ],
+        "delta_p90_ms": -3.2
+      },
+      "passes_quality": false
+    },
+    "holdout": {
+      "n": 20,
+      "sources": 4,
+      "by_source_correct": [
+        [
+          4,
+          5
+        ],
+        [
+          4,
+          5
+        ],
+        [
+          3,
+          5
+        ],
+        [
+          3,
+          4
+        ]
+      ],
+      "counts": [
+        {
+          "timely": 12,
+          "correct": 14,
+          "drops": 2,
+          "clarifications": 0,
+          "late": 4,
+          "reject": 2,
+          "false_accept": 2
+        },
+        {
+          "timely": 16,
+          "correct": 19,
+          "drops": 0,
+          "clarifications": 0,
+          "reject": 3,
+          "false_accept": 1
+        }
+      ],
+      "by_group": {
+        "clean": [
+          {
+            "timely": 4
+          },
+          {
+            "timely": 4
+          }
+        ],
+        "quiet": [
+          {
+            "timely": 4
+          },
+          {
+            "timely": 4
+          }
+        ],
+        "overlap": [
+          {
+            "timely": 4
+          },
+          {
+            "timely": 4
+          }
+        ],
+        "tail": [
+          {
+            "late": 4
+          },
+          {
+            "timely": 4
+          }
+        ],
+        "background": [
+          {
+            "reject": 2,
+            "false_accept": 2
+          },
+          {
+            "reject": 3,
+            "false_accept": 1
+          }
+        ]
+      },
+      "paired": {
+        "count": 12,
+        "p50_ms": [
+          748.0,
+          716.0
+        ],
+        "delta_p50_ms": -32.0,
+        "p90_ms": [
+          936.8,
+          892.0
+        ],
+        "delta_p90_ms": -44.8
+      },
+      "passes_quality": true
+    }
+  }
+}

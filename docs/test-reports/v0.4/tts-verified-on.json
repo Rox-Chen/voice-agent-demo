@@ -1,0 +1,275 @@
+{
+  "manifest_sha256": "9e6bde5827d830a00085d2f9de2096fa0cc633ea12890221a0648bca067c7a5d",
+  "denoise": true,
+  "parallel": true,
+  "arms": [
+    "audio-turn",
+    "focus"
+  ],
+  "p95_ms": [
+    0.30611247639171774,
+    3.0211420089472085
+  ],
+  "rtf": [
+    0.018755746929245944,
+    0.05435912716714776
+  ],
+  "splits": {
+    "dev": {
+      "n": 40,
+      "sources": 8,
+      "by_source_correct": [
+        [
+          3,
+          5
+        ],
+        [
+          4,
+          5
+        ],
+        [
+          3,
+          4
+        ],
+        [
+          4,
+          5
+        ],
+        [
+          4,
+          5
+        ],
+        [
+          3,
+          5
+        ],
+        [
+          4,
+          4
+        ],
+        [
+          4,
+          5
+        ]
+      ],
+      "counts": [
+        {
+          "timely": 26,
+          "correct": 29,
+          "drops": 1,
+          "clarifications": 0,
+          "late": 6,
+          "reject": 3,
+          "false_accept": 5
+        },
+        {
+          "timely": 31,
+          "correct": 38,
+          "drops": 0,
+          "clarifications": 0,
+          "reject": 7,
+          "late": 1,
+          "false_accept": 1
+        }
+      ],
+      "by_group": {
+        "clean": [
+          {
+            "timely": 8
+          },
+          {
+            "timely": 8
+          }
+        ],
+        "quiet": [
+          {
+            "timely": 8
+          },
+          {
+            "timely": 8
+          }
+        ],
+        "overlap": [
+          {
+            "timely": 8
+          },
+          {
+            "timely": 8
+          }
+        ],
+        "tail": [
+          {
+            "late": 6,
+            "timely": 2
+          },
+          {
+            "timely": 7,
+            "late": 1
+          }
+        ],
+        "background": [
+          {
+            "reject": 3,
+            "false_accept": 5
+          },
+          {
+            "reject": 7,
+            "false_accept": 1
+          }
+        ]
+      },
+      "paired": {
+        "count": 26,
+        "p50_ms": [
+          492.188,
+          725.688
+        ],
+        "delta_p50_ms": 233.5,
+        "p90_ms": [
+          919.438,
+          905.25
+        ],
+        "delta_p90_ms": -14.188
+      },
+      "passes_quality": true,
+      "transcription": {
+        "characters": 256,
+        "edits": [
+          90,
+          86
+        ],
+        "cer": [
+          0.35156,
+          0.33594
+        ]
+      }
+    },
+    "holdout": {
+      "n": 40,
+      "sources": 8,
+      "by_source_correct": [
+        [
+          4,
+          5
+        ],
+        [
+          4,
+          5
+        ],
+        [
+          3,
+          5
+        ],
+        [
+          4,
+          5
+        ],
+        [
+          4,
+          5
+        ],
+        [
+          3,
+          5
+        ],
+        [
+          3,
+          5
+        ],
+        [
+          4,
+          5
+        ]
+      ],
+      "counts": [
+        {
+          "timely": 25,
+          "correct": 29,
+          "drops": 2,
+          "clarifications": 0,
+          "reject": 4,
+          "late": 6,
+          "false_accept": 4,
+          "miss": 1
+        },
+        {
+          "timely": 32,
+          "correct": 40,
+          "drops": 0,
+          "clarifications": 0,
+          "reject": 8
+        }
+      ],
+      "by_group": {
+        "clean": [
+          {
+            "timely": 8
+          },
+          {
+            "timely": 8
+          }
+        ],
+        "quiet": [
+          {
+            "timely": 7,
+            "miss": 1
+          },
+          {
+            "timely": 8
+          }
+        ],
+        "overlap": [
+          {
+            "timely": 8
+          },
+          {
+            "timely": 8
+          }
+        ],
+        "tail": [
+          {
+            "timely": 2,
+            "late": 6
+          },
+          {
+            "timely": 8
+          }
+        ],
+        "background": [
+          {
+            "reject": 4,
+            "false_accept": 4
+          },
+          {
+            "reject": 8
+          }
+        ]
+      },
+      "paired": {
+        "count": 25,
+        "p50_ms": [
+          758.188,
+          727.062
+        ],
+        "delta_p50_ms": -31.125,
+        "p90_ms": [
+          898.65,
+          885.113
+        ],
+        "delta_p90_ms": -13.537
+      },
+      "passes_quality": true,
+      "transcription": {
+        "characters": 248,
+        "edits": [
+          109,
+          77
+        ],
+        "cer": [
+          0.43952,
+          0.31048
+        ]
+      }
+    }
+  }
+}
